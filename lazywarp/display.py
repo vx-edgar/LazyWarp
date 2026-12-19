@@ -7,6 +7,8 @@ import numpy as np
 
 
 class Display(Protocol):
+    sizes: list[tuple[int, int]]  # (w, h) per projector
+
     def show(self, projector_id: str, image: np.ndarray) -> float: ...
     def close(self) -> None: ...
 

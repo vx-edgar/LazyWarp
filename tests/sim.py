@@ -21,10 +21,10 @@ class SimRig:
     def __post_init__(self):
         self._rng = np.random.default_rng(self.seed)
 
-    def camera_view(self, lit: dict[int, np.ndarray]) -> np.ndarray:
-        acc = np.full(self.cam_size[::-1], self.ambient, np.float32)
+    def camera_view(self, lit: dict[int, np.ndarray], gain: float = 1.0) -> np.ndarray:
+        acc = np.full(self.cam_size[::-1], self.ambient * gain, np.float32)
         for i, img in lit.items():
-            lin = (img.astype(np.float32) / 255) ** self.gamma
+            lin = gain * (img.astype(np.float32) / 255) ** self.gamma
             acc += cv2.warpPerspective(lin, self.homographies[i], self.cam_size, flags=cv2.INTER_LINEAR)
         enc = np.clip(acc, 0, 1) ** (1 / self.gamma)
         enc += self._rng.normal(0, self.noise, enc.shape).astype(np.float32)  # sensor noise, encoded domain
