@@ -35,6 +35,7 @@ class SimPhone:
         self.exposure = (16_666_667, self.caps["iso_min"])
         self.lock_calls, self.lock_broken, self.connected = 0, False, connected
         self.captures = 0
+        self.hello = {"t": "hello", "model": "Simulator", "caps": self.caps}
 
     def _view(self, at):
         gain = self.exposure[0] / self.ref_ns
