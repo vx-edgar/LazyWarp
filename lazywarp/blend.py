@@ -25,7 +25,7 @@ def blend_weights(uvs: list[np.ndarray], buffer_size: tuple[int, int],
                   power: list[float] | float = 1.0, feather_px: float = 0.0) -> list[np.ndarray]:
     """Linear-light weight per projector pixel; weights of overlapping projectors sum to 1.
 
-    width_px clamps each projector's distance-to-edge (shorter ramp); power sharpens the curve;
+    width_px narrows the ramp to a band that wide around the overlap's middle; power shapes the curve;
     feather_px softens mask edges. Each may be one value or one per projector.
     """
     W, H = buffer_size
@@ -40,19 +40,24 @@ def blend_weights(uvs: list[np.ndarray], buffer_size: tuple[int, int],
     if feather_px > 0 and masks:
         soft = cv2.GaussianBlur(allowed.astype(np.float32), (0, 0), feather_px / 2) * allowed
     dists = []
-    for uv, wpx, p in zip(uvs, widths, powers):
+    for uv in uvs:
         foot = np.zeros((H, W), np.uint8)
         cv2.fillPoly(foot, [np.round(_outline(uv) * scale).astype(np.int32)], 1)
-        d = cv2.distanceTransform(foot & allowed, cv2.DIST_L2, 5)
-        if wpx is not None:
-            d = np.minimum(d, wpx)
-        dists.append(d ** p)
+        dists.append(cv2.distanceTransform(foot & allowed, cv2.DIST_L2, 5))
     out = []
     for i, uv in enumerate(uvs):
         mx, my = uv[..., 0] * W - 0.5, uv[..., 1] * H - 0.5
         samp = [cv2.remap(d, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0) for d in dists]
-        total = np.sum(samp, axis=0)
-        w = np.where(total > 0, samp[i] / np.where(total > 0, total, 1), 0)
+        terms = []
+        for j, d in enumerate(samp):
+            if widths[j] is None:
+                t = d
+            else:  # ramp only within a band of width_px around the middle of the overlap
+                others = np.max([o for k, o in enumerate(samp) if k != j], axis=0) if n > 1 else 0 * d
+                t = np.where(d > 0, np.maximum(d - others + widths[j], 0), 0)
+            terms.append(t ** powers[j])
+        total = np.sum(terms, axis=0)
+        w = np.where(total > 0, terms[i] / np.where(total > 0, total, 1), 0)
         w *= cv2.remap(soft, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
         inside = (uv[..., 0] >= 0) & (uv[..., 0] <= 1) & (uv[..., 1] >= 0) & (uv[..., 1] <= 1)
         out.append(np.where(inside, w, 0).astype(np.float32))
