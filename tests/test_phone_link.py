@@ -87,3 +87,35 @@ def test_shared_fixture_matches_python_encoding():
     from pathlib import Path
     fx = Path(__file__).parent.parent / "protocol-fixtures" / "still_x_abc.bin"
     assert fx.read_bytes() == encode_binary({"t": "still", "id": "x"}, b"abc")
+
+
+def test_late_still_from_failed_attempt_is_not_reused(server):
+    scene = [GRAD]
+    phone = FakePhone(server.url(server.start()), lambda: scene[0], delay_ids={"d": 2})
+    phone.start()
+    server.wait_for_phone(timeout=5)
+    with pytest.raises(CalibrationError):
+        server.capture("d", timeout=0.3)
+    import time
+    time.sleep(1.0)  # both late stills (of the old scene) have arrived by now
+    scene[0] = 255 - GRAD
+    img = server.capture("d", timeout=2)
+    assert np.abs(img.astype(int) - (255 - GRAD)).max() <= 3
+    phone.stop()
+
+
+def test_phone_can_pair_again_after_disconnect(server):
+    phone = _pair(server)
+    phone.stop()
+    import time
+    deadline = time.monotonic() + 5
+    while server.hello is not None and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert server.hello is None
+    url = server.current_url()
+    assert url is not None
+    again = FakePhone(url, lambda: GRAD)
+    again.start()
+    server.wait_for_phone(timeout=5)
+    assert server.capture("a", timeout=2).shape == GRAD.shape
+    again.stop()

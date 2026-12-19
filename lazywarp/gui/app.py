@@ -6,13 +6,14 @@ import time
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QKeySequence, QPalette
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
                                QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from ..session import Project
 from .steps import AlignStep, CalibrateStep, CameraStep, ExportStep, SetupStep
+from . import workers
 from .widgets import ACCENT
 
 STYLE = f"""
@@ -43,6 +44,9 @@ class MainWindow(QMainWindow):
         self.sync, self.sleep, self.latency_settle, self.pair_url = sync, sleep, latency_settle, pair_url
         self.display = self.phone = None
         self.jobs: list = []
+        self.busy = False
+        self.blank_timer = QTimer(self, singleShot=True)
+        self.blank_timer.timeout.connect(self.blank)
         self.project_file: Path | None = None
 
         self.setup, self.camera, self.calibrate = SetupStep(self), CameraStep(self), CalibrateStep(self)
@@ -85,7 +89,7 @@ class MainWindow(QMainWindow):
     def _update_nav(self):
         for i, (b, step) in enumerate(zip(self._nav_buttons, self.steps)):
             b.setText(("✓  " if step.is_done else "    ") + step.title.replace("&", "&&"))  # & is a mnemonic in buttons
-            b.setEnabled(all(s.is_done for s in self.steps[:i]))
+            b.setEnabled(not self.busy and all(s.is_done for s in self.steps[:i]))
 
     def goto(self, i: int) -> None:
         if self.stack.currentWidget() is self.camera and i != 1:
@@ -93,6 +97,31 @@ class MainWindow(QMainWindow):
         self._nav_buttons[i].setChecked(True)
         self.stack.setCurrentIndex(i)
         self.steps[i].on_enter()
+
+    # --- one hardware job at a time: nav and every primary button wait for it
+    def run(self, fn, on_done, on_failed, on_progress=None):
+        self._set_busy(True)
+
+        def done(r):
+            self._set_busy(False)
+            on_done(r)
+
+        def failed(msg):
+            self._set_busy(False)
+            on_failed(msg)
+        return workers.run(fn, done, failed, on_progress, sync=self.sync, keep=self.jobs)
+
+    def _set_busy(self, on: bool) -> None:
+        self.busy = on
+        if on:
+            self.blank_timer.stop()
+            self._was_enabled = [s.primary.isEnabled() for s in self.steps]
+            for s in self.steps:
+                s.primary.setEnabled(False)
+        else:
+            for s, en in zip(self.steps, self._was_enabled):
+                s.primary.setEnabled(en)
+        self._update_nav()
 
     # --- hardware, created on first use
     def ensure_display(self):
@@ -126,7 +155,7 @@ class MainWindow(QMainWindow):
     def _reload(self, project: Project, path: Path | None):
         """Rebuild the window around another project (simplest way to refresh every panel)."""
         w = MainWindow(project, path.with_suffix(".session") if path else self.session_dir, self.display_factory,
-                       lambda _d: self.phone, self.sync, self.sleep, self.latency_settle, self.pair_url)
+                       self.phone_factory, self.sync, self.sleep, self.latency_settle, self.pair_url)
         w.display, w.phone, w.project_file = self.display, self.phone, path
         for s in (w.setup, w.camera, w.calibrate):  # captures on disk are reused; the user re-checks from Setup
             s.mark_done(False)
@@ -188,11 +217,11 @@ def main() -> None:  # pragma: no cover - needs NDI runtime and a phone
     app = QApplication(sys.argv)
     dark(app)
     server = PhoneServer()
-    token = server.start()
+    server.start()
     home = Path.home() / "LazyWarp"
     home.mkdir(exist_ok=True)
     project = Project(projectors=[(1920, 1080)] * 2, canvas=(3840, 1080))
-    w = MainWindow(project, home / "session", NdiDisplay, lambda _d: server, pair_url=server.url(token))
+    w = MainWindow(project, home / "session", NdiDisplay, lambda _d: server, pair_url=server.current_url)
     _windows.append(w)
     w.show()
     code = app.exec()

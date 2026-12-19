@@ -16,11 +16,11 @@ CAPS = {"manual_sensor": True, "iso_min": 50, "iso_max": 3200, "exp_min_ns": 100
 
 
 class FakePhone:
-    def __init__(self, url, scene, drop_ids=None, break_lock_after=None, preview_fps=20, caps=None):
+    def __init__(self, url, scene, drop_ids=None, break_lock_after=None, preview_fps=20, caps=None, delay_ids=None):
         q = parse_qs(urlparse(url).query)
         self.ws_url = f"ws://127.0.0.1:{q['p'][0]}"
         self.token = q["k"][0]
-        self.scene, self.drop = scene, dict(drop_ids or {})
+        self.scene, self.drop, self.delay = scene, dict(drop_ids or {}), dict(delay_ids or {})
         self.break_after, self.fps, self.caps = break_lock_after, preview_fps, caps or CAPS
         self.exposure = (16_666_666, CAPS["iso_min"])
         self.refused = threading.Event()
@@ -75,7 +75,16 @@ class FakePhone:
                 if self.drop.get(m["id"], 0) > 0:
                     self.drop[m["id"]] -= 1
                     continue
-                await ws.send(encode_binary({"t": "still", "id": m["id"]}, self._jpeg()))
-                self.stills_sent += 1
+                if self.delay.get(m["id"], 0) > 0:  # answer late, with the scene as it was when asked
+                    self.delay[m["id"]] -= 1
+                    asyncio.create_task(self._late(ws, m["id"], self._jpeg(), 0.8))
+                    continue
+                # a broken lock is reported before the next still, so the desktop sees it on that grab
                 if self.break_after is not None and self.stills_sent == self.break_after:
                     await ws.send(json.dumps({"t": "settings_changed", "field": "iso"}))
+                await ws.send(encode_binary({"t": "still", "id": m["id"]}, self._jpeg()))
+                self.stills_sent += 1
+
+    async def _late(self, ws, id, jpeg, delay):
+        await asyncio.sleep(delay)
+        await ws.send(encode_binary({"t": "still", "id": id}, jpeg))

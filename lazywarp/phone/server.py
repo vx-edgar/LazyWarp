@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 import cv2
 import numpy as np
 from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosed
 
 from ..errors import CalibrationError
 from .protocol import DEFAULT_PORT, decode_binary, pairing_url
@@ -58,11 +59,17 @@ class PhoneServer:
     def url(self, token: str) -> str:
         return pairing_url(local_ip(), self.port, token)
 
+    def current_url(self) -> str | None:
+        """Pairing URL for the QR code, or None while a phone is paired."""
+        token = self._token
+        return self.url(token) if token else None
+
     def stop(self) -> None:
         if self._thread is None:
             return
         async def _close():
             self._server.close()
+            await self._server.wait_closed()
         asyncio.run_coroutine_threadsafe(_close(), self._loop).result(5)
         self._loop.call_soon_threadsafe(self._loop.stop)
         self._thread.join(5)
@@ -94,8 +101,13 @@ class PhoneServer:
         try:
             async for msg in ws:
                 self._on_message(msg)
+        except ConnectionClosed:
+            pass
         finally:
-            self._ws = None
+            with self._cond:  # phone gone: forget it and offer a fresh code so it can pair again
+                self._ws, self.hello = None, None
+                self._token = secrets.token_urlsafe(16)
+                self._cond.notify_all()
 
     def _on_message(self, msg) -> None:
         with self._cond:
@@ -116,7 +128,10 @@ class PhoneServer:
     def _send(self, obj: dict) -> None:
         if self._ws is None:
             raise CalibrationError("phone: not connected")
-        asyncio.run_coroutine_threadsafe(self._ws.send(json.dumps(obj)), self._loop).result(5)
+        try:
+            asyncio.run_coroutine_threadsafe(self._ws.send(json.dumps(obj)), self._loop).result(5)
+        except (ConnectionClosed, AttributeError, TimeoutError):
+            raise CalibrationError("phone: connection lost; scan the new code in Camera to pair again") from None
 
     def _wait(self, pred, timeout: float):
         with self._cond:
@@ -145,6 +160,8 @@ class PhoneServer:
 
     def capture(self, id: str, timeout: float = 10.0) -> np.ndarray:
         for _ in range(2):  # one retry
+            with self._cond:  # a late still from an earlier attempt is stale
+                self._stills.pop(id, None)
             self._send({"t": "capture", "id": id})
             if self._wait(lambda: id in self._stills, timeout):
                 with self._cond:

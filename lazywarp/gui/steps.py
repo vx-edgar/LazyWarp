@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QForm
                                QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton, QSlider, QSpinBox,
                                QTabWidget, QVBoxLayout, QWidget)
 
-from ..camera_tune import auto_tune
+from ..camera_tune import auto_tune, measure_latency, settle_ms
 from ..display import stream_name
 from ..errors import CalibrationError
 from ..finetune import export_allowed
@@ -21,7 +21,6 @@ from ..render import render_projector
 from ..session import EXPORT_NAME, capture_all, export
 from ..solve import load_captures, solve
 from ..spike import coverage_image
-from . import workers
 from .widgets import AdvancedDrawer, ImageView, StatusLine, TrafficLight, primary_button
 
 
@@ -162,7 +161,7 @@ class SetupStep(Step):
         for i, size in enumerate(self.win.project.projectors):
             display.show(f"P{i + 1}", identify_card(i, size))
         if not self.win.sync:
-            QTimer.singleShot(5000, self.win.blank)
+            self.win.blank_timer.start(5000)
         self.status.info("Each projector shows its number for 5 s. If one stays dark, check its stream name in WATCHOUT.")
         self.mark_done(True)
 
@@ -197,22 +196,27 @@ class CameraStep(Step):
         self.adv_form.addRow("Shutter", self.shutter)
         self.adv_form.addRow("", apply)
         self.adv_form.addRow("Focus threshold", self.focus_min)
+        self.qr_url = None
         self.timer = QTimer(self, interval=200)
         self.timer.timeout.connect(self.tick)
 
     def on_enter(self):
-        phone = self.win.ensure_phone()
-        url = getattr(self.win, "pair_url", None)
-        if url:
-            from ..phone.protocol import qr_png
-            from PySide6.QtGui import QPixmap
-            pix = QPixmap()
-            pix.loadFromData(qr_png(url))
-            self.qr.set_image(pix)
+        self.win.ensure_phone()
         self.tick()
         self.timer.start()
 
+    def _refresh_qr(self):
+        url = self.win.pair_url() if callable(self.win.pair_url) else self.win.pair_url
+        if url and url != self.qr_url:  # None while paired: keep showing the last code
+            from PySide6.QtGui import QPixmap
+            from ..phone.protocol import qr_png
+            pix = QPixmap()
+            pix.loadFromData(qr_png(url))
+            self.qr.set_image(pix)
+            self.qr_url = url
+
     def tick(self):
+        self._refresh_qr()
         phone = self.win.phone
         hello = getattr(phone, "hello", None) if phone else None
         if not hello:
@@ -250,14 +254,16 @@ class CameraStep(Step):
             else:
                 locked = auto_tune(display, phone, caps, n, sleep=win.sleep)
             visible = []
+            # NDI + WATCHOUT + preview latency is unknown; measure it rather than guess a wait
+            wait = settle_ms(measure_latency(display, phone, 0, settle=win.latency_settle)) / 1000
             blank = [np.zeros(s[::-1], np.uint8) for s in win.project.projectors]
             for i in range(n):
                 display.show(f"P{i + 1}", blank[i])
-            win.sleep(0.5)
+            win.sleep(wait)
             dark = phone.latest_preview()[1].astype(np.int16)
             for i, s in enumerate(win.project.projectors):
                 display.show(f"P{i + 1}", np.full(s[::-1], 255, np.uint8))
-                win.sleep(0.5)
+                win.sleep(wait)
                 lit = phone.latest_preview()[1].astype(np.int16)
                 visible.append(bool(((lit - dark) > 20).mean() >= 0.005))
                 display.show(f"P{i + 1}", blank[i])
@@ -275,7 +281,7 @@ class CameraStep(Step):
             self.mark_done(True)
 
         self.status.info("Setting exposure…")
-        workers.run(work, done, self.fail, sync=win.sync, keep=win.jobs)
+        win.run(work, done, self.fail)
 
 
 # ---------------------------------------------------------------- 3 Calibrate
@@ -323,8 +329,7 @@ class CalibrateStep(Step):
         p.advanced["min_contrast"] = self.min_contrast.value()
         p.advanced["settle_override_ms"] = self.settle.value() or None
         display, phone = win.ensure_display(), win.phone
-        if only is None and not p.keep_finetune:
-            p.finetune.reset()
+        self._only = only
 
         def work(job):
             return capture_all(p, display, phone, win.session_dir, only=only, progress=job.progress.emit,
@@ -335,7 +340,7 @@ class CalibrateStep(Step):
 
         self.status.info("Capturing…")
         self.primary.setEnabled(False)
-        workers.run(work, self._done, self._failed, progress, sync=win.sync, keep=win.jobs)
+        win.run(work, self._done, self._failed, progress)
 
     def _failed(self, msg):
         self.primary.setEnabled(True)
@@ -343,6 +348,10 @@ class CalibrateStep(Step):
 
     def _done(self, cov):
         self.primary.setEnabled(True)
+        p = self.win.project
+        if not p.keep_finetune:  # new geometry: old point moves no longer fit
+            for i in (self._only if self._only is not None else range(len(p.ids))):
+                p.finetune.reset(p.ids[i])
         self.show_coverage(cov)
         ok, why = export_allowed(cov) if len(cov) == len(self.win.project.ids) else (False, "capture every projector")
         if ok:
@@ -674,7 +683,9 @@ class AlignStep(Step):
                 maps.append(fit_projector_map(pid, px, py, (w, h), min_coverage=0))
             corners = canvas_quad(maps, None).tolist()
             p.corners = [tuple(c) for c in corners]
-        self._cam_masks = []
+        to_cam = cv2.getPerspectiveTransform(np.float32([[0, 0], [1, 0], [1, 1], [0, 1]]), np.float32(corners))
+        self._cam_masks = [cv2.perspectiveTransform(np.float32([m]), to_cam)[0].tolist() for m in p.masks]
+        self._base = None  # captures may have changed since the last visit
         self.canvas.load(cam, corners, self._cam_masks)
         self.proj.blockSignals(True)
         self.proj.clear()
@@ -834,4 +845,4 @@ class ExportStep(Step):
             self.status.info(f"Exported {path}")
             self.mark_done(True)
 
-        workers.run(lambda job: export(win.project, win.session_dir), done, self.fail, sync=win.sync, keep=win.jobs)
+        win.run(lambda job: export(win.project, win.session_dir), done, self.fail)

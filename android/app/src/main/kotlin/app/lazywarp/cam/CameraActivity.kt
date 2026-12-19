@@ -49,7 +49,7 @@ class CameraActivity : ComponentActivity() {
     private var previewFps = 5
     private var lastPreviewMs = 0L
     private var previewSeq = 0
-    private val pendingStills = ArrayDeque<String>()
+    private val stillIds = HashMap<Long, String>()  // sensor timestamp -> still id; touched only on the bg handler thread
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -145,12 +145,20 @@ class CameraActivity : ComponentActivity() {
         override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
             lastResult = result
             val l = locked ?: return
+            // frames requested before the lock still arrive for a moment; judge only locked requests
+            if (r.get(CaptureRequest.CONTROL_AF_MODE) != CaptureRequest.CONTROL_AF_MODE_OFF) return
             fun off(a: Number?, b: Double) = a == null || abs(a.toDouble() - b) > 0.01 * maxOf(abs(b), 1e-6)
             when {
                 off(result.get(CaptureResult.SENSOR_EXPOSURE_TIME), l.getLong("exposure_ns").toDouble()) -> report("exposure")
                 off(result.get(CaptureResult.SENSOR_SENSITIVITY), l.getInt("iso").toDouble()) -> report("iso")
                 off(result.get(CaptureResult.LENS_FOCUS_DISTANCE), l.getDouble("lens_pos")) -> report("focus")
             }
+        }
+    }
+
+    private val stillWatcher = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureStarted(s: CameraCaptureSession, r: CaptureRequest, timestamp: Long, frame: Long) {
+            (r.tag as? String)?.let { stillIds[timestamp] = it }
         }
     }
 
@@ -189,12 +197,12 @@ class CameraActivity : ComponentActivity() {
             }
             "capture" -> {
                 val d = device ?: return
-                pendingStills.addLast(m.getString("id"))
                 val b = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
                 b.addTarget(stillReader.surface)
                 apply(b)
                 b.set(CaptureRequest.JPEG_QUALITY, 95.toByte())
-                session?.capture(b.build(), null, bg)
+                b.setTag(m.getString("id"))
+                session?.capture(b.build(), stillWatcher, bg)
                 setStatus("Capturing — keep the phone still")
             }
         }
@@ -218,7 +226,8 @@ class CameraActivity : ComponentActivity() {
         img.use {
             val buf = it.planes[0].buffer
             val jpeg = ByteArray(buf.remaining()).also { b -> buf.get(b) }
-            val id = pendingStills.removeFirstOrNull() ?: return
+            // match by sensor timestamp so a failed still never shifts the labels of later ones
+            val id = stillIds.remove(it.timestamp) ?: return
             link.sendBinary(JSONObject().put("t", "still").put("id", id), jpeg)
         }
     }
