@@ -1,0 +1,20 @@
+# Generate the Xcode project on a Mac: `brew install xcodegen && xcodegen` then open LazyWarpCam.xcodeproj
+name: LazyWarpCam
+options: { bundleIdPrefix: app.lazywarp, deploymentTarget: { iOS: "17.0" } }
+packages:
+  LazyWarpProtocol: { path: . }
+targets:
+  LazyWarpCam:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies: [{ package: LazyWarpProtocol }]
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: LazyWarp Cam
+        NSCameraUsageDescription: LazyWarp uses the camera to see your projectors.
+        NSLocalNetworkUsageDescription: LazyWarp connects to the LazyWarp app on your computer.
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UILaunchScreen: {}
+        NSAppTransportSecurity: { NSAllowsLocalNetworking: true }

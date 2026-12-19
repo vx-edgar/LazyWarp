@@ -1,0 +1,11 @@
+numpy
+opencv-python
+PySide6
+websockets
+segno
+cyndilib
+
+[dev]
+pytest
+pytest-qt
+pyinstaller

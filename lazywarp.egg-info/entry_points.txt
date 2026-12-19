@@ -1,0 +1,3 @@
+[console_scripts]
+lazywarp = lazywarp.cli:main
+lazywarp-gui = lazywarp.gui.app:main

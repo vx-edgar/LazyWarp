@@ -1,0 +1,14 @@
+Metadata-Version: 2.4
+Name: lazywarp
+Version: 0.1.0
+Requires-Python: >=3.11
+Requires-Dist: numpy
+Requires-Dist: opencv-python
+Requires-Dist: PySide6
+Requires-Dist: websockets
+Requires-Dist: segno
+Requires-Dist: cyndilib
+Provides-Extra: dev
+Requires-Dist: pytest; extra == "dev"
+Requires-Dist: pytest-qt; extra == "dev"
+Requires-Dist: pyinstaller; extra == "dev"
