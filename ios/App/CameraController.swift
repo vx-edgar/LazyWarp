@@ -38,7 +38,9 @@ final class CameraController: NSObject, ObservableObject, AVCaptureVideoDataOutp
         session.sessionPreset = .photo
         if let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) { session.addInput(input) }
         if session.canAddOutput(photo) { session.addOutput(photo) }
-        photo.maxPhotoDimensions = device.activeFormat.supportedMaxPhotoDimensions.max { $0.width * $0.height < $1.width * $1.height }!
+        // ~12 MP is plenty for decoding; 48 MP stills would cost ~2 GB and minutes of Wi-Fi per projector
+        let dims = device.activeFormat.supportedMaxPhotoDimensions.sorted { $0.width * $0.height < $1.width * $1.height }
+        photo.maxPhotoDimensions = dims.last { Int($0.width) * Int($0.height) <= 12_600_000 } ?? dims[0]
         video.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
         video.setSampleBufferDelegate(self, queue: queue)
         if session.canAddOutput(video) { session.addOutput(video) }
