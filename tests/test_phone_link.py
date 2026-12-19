@@ -81,3 +81,9 @@ def test_lock_returns_values(server):
     locked = server.lock()
     assert locked["t"] == "locked" and locked["iso"] > 0
     phone.stop()
+
+
+def test_shared_fixture_matches_python_encoding():
+    from pathlib import Path
+    fx = Path(__file__).parent.parent / "protocol-fixtures" / "still_x_abc.bin"
+    assert fx.read_bytes() == encode_binary({"t": "still", "id": "x"}, b"abc")

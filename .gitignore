@@ -2,3 +2,9 @@
 .superpowers/
 __pycache__/
 *.pyc
+android/.gradle/
+android/build/
+android/*/build/
+android/local.properties
+ios/.build/
+ios/*.xcodeproj/
