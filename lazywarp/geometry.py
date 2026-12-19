@@ -16,6 +16,7 @@ class ProjectorMap:
     H: np.ndarray          # 3x3 projector -> camera
     residual: np.ndarray   # float32 (ch, cw, 2) camera-px offsets per cell
     cell: int = 8
+    coverage: float = 1.0  # share of cells with valid decodes
 
     def to_camera(self, px: np.ndarray, py: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         px, py = np.asarray(px, np.float64), np.asarray(py, np.float64)
@@ -59,7 +60,7 @@ def fit_projector_map(proj_id: str, proj_x: np.ndarray, proj_y: np.ndarray, size
     wsum = cv2.filter2D(m, -1, k, borderType=cv2.BORDER_CONSTANT)
     smooth = np.dstack([cv2.filter2D(res[..., j] * m, -1, k, borderType=cv2.BORDER_CONSTANT) for j in range(2)])
     smooth = np.where((m > 0)[..., None], smooth / np.maximum(wsum, 1e-6)[..., None], 0).astype(np.float32)
-    return ProjectorMap(proj_id, size, H, smooth, cell)
+    return ProjectorMap(proj_id, size, H, smooth, cell, float(filled.mean()))
 
 
 def _order(pts: np.ndarray) -> np.ndarray:
